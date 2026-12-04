@@ -4,6 +4,8 @@ use std::{io, path::PathBuf};
 
 pub mod shell;
 pub use shell::{FileActions, SystemShell};
+#[cfg(windows)]
+pub mod elevation;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VolumeInfo {

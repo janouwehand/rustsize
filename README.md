@@ -64,8 +64,8 @@ explored while it is still filling in.
 - Windows 10 or 11, x64
 - Stable Rust toolchain with the MSVC target
 - Visual Studio C++ build tools (for the MSVC linker)
-- An **elevated (Administrator) terminal** for raw MFT access. Without elevation,
-  Windows usually denies raw volume access; see [Usage](#usage).
+- An **elevated (Administrator) terminal**, or `--elevated`, for raw MFT access.
+  Without elevation, Windows usually denies raw volume access; see [Usage](#usage).
 
 ## Installation
 
@@ -101,8 +101,33 @@ Command-line options:
 | `--engine` | `auto`, `mft`, `traversal` | `auto` | Scan engine. `auto` tries MFT and falls back to traversal. |
 | `--metric` | `allocated`, `logical` | `allocated` | Initial size metric. |
 | `--benchmark` | flag | off | Print scan statistics as JSON and exit. Requires `PATH`. |
+| `--elevated` | flag | off | Run as Administrator. Relaunches through the UAC prompt if not already elevated. Windows only. |
 
 Run `cargo run -- --help` for the full list.
+
+Elevate for MFT access without opening an elevated terminal:
+
+```powershell
+rustsize.exe --elevated C:\
+rustsize.exe --elevated "C:\Program Files"
+rustsize.exe --elevated
+```
+
+### Elevation
+
+`--elevated` checks whether the process token is already elevated. If it is not,
+RustSize relaunches its own executable with the `runas` verb (Windows
+`ShellExecuteExW`) and the same arguments and working directory, then exits. The
+elevated copy opens in its own window. Without `--elevated`, RustSize never
+requests elevation.
+
+- Cancelling the UAC prompt exits with an error and no scan runs. Run again
+  and approve the prompt, or drop `--elevated` to continue without
+  administrator rights.
+- If the relaunched copy is still not elevated, RustSize reports this and stops
+  rather than prompting again.
+- Arguments are quoted for the Windows command line, so drive roots (`C:\`),
+  paths with spaces, Unicode and trailing backslashes are passed unchanged.
 
 ### Engines
 
@@ -112,7 +137,7 @@ Run `cargo run -- --help` for the full list.
 - **`traversal`** walks the filesystem with normal API calls. It works without
   elevation and on any path, but is slower on large trees.
 - **`auto`** uses MFT when access is available and falls back to traversal
-  otherwise. RustSize does not elevate itself.
+  otherwise. RustSize does not elevate itself unless `--elevated` is given.
 
 ### Keyboard
 

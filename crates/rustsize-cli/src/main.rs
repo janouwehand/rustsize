@@ -1,9 +1,9 @@
 use clap::Parser;
 use crossterm::event::{self, Event, KeyEventKind};
 use rustsize_cli::{
-    validate,
+    elevation_step, validate,
     worker::{to_core_id, IndexWorker},
-    Args, Engine, Metric,
+    Args, ElevationStep, Engine, Metric, ELEVATION_RELAUNCH_FLAG,
 };
 use rustsize_scan::{EventKind, MftEngine, Phase, ScanEngine, ScanHandle, TraversalEngine};
 use rustsize_tui::{
@@ -11,13 +11,21 @@ use rustsize_tui::{
     PickerChoice, PickerState, PromptOutcome, SearchOutcome, Theme, Tui, Volume,
 };
 use rustsize_win::shell::{FileActions, SystemShell};
-use std::{io, path::PathBuf, time::Duration};
+use std::{ffi::OsString, io, path::PathBuf, time::Duration};
 
 fn main() {
+    // Raw arguments are relayed verbatim to an elevated relaunch.
+    let raw_args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let args = Args::parse();
     if let Err(error) = validate(&args) {
         eprintln!("{error}");
         std::process::exit(2);
+    }
+    if args.elevated {
+        if let Err(message) = require_elevation(&args, &raw_args) {
+            eprintln!("{message}");
+            std::process::exit(1);
+        }
     }
     if args.benchmark {
         std::process::exit(benchmark(&args));
@@ -26,6 +34,56 @@ fn main() {
         eprintln!("{error}");
         std::process::exit(1);
     }
+}
+
+/// Ensures `--elevated` runs as Administrator. On success the relaunched copy
+/// takes over and this process exits; `Ok` means the current process is elevated.
+fn require_elevation(args: &Args, raw_args: &[OsString]) -> Result<(), String> {
+    match elevation_step(args, elevated_now()?) {
+        ElevationStep::Proceed => Ok(()),
+        ElevationStep::RelaunchFailed => Err(
+            "Administrator elevation did not take effect: the relaunched process is not elevated. \
+             Check that this account can approve UAC prompts, or run from an elevated terminal."
+                .into(),
+        ),
+        ElevationStep::Relaunch => {
+            let mut relaunch_args = raw_args.to_vec();
+            relaunch_args.push(OsString::from(ELEVATION_RELAUNCH_FLAG));
+            relaunch_elevated(&relaunch_args)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn elevated_now() -> Result<bool, String> {
+    rustsize_win::elevation::is_elevated()
+        .map_err(|error| format!("Could not check administrator privileges: {error}"))
+}
+
+#[cfg(not(windows))]
+fn elevated_now() -> Result<bool, String> {
+    Err("--elevated requires Windows".into())
+}
+
+#[cfg(windows)]
+fn relaunch_elevated(arguments: &[OsString]) -> Result<(), String> {
+    use rustsize_win::elevation;
+    match elevation::relaunch_elevated(arguments) {
+        Ok(()) => std::process::exit(0),
+        Err(error) if elevation::is_cancelled(&error) => Err(
+            "Administrator elevation was cancelled at the UAC prompt. Run again and approve the \
+             prompt, or omit --elevated to continue without administrator rights."
+                .into(),
+        ),
+        Err(error) => Err(format!(
+            "Failed to request administrator elevation: {error}"
+        )),
+    }
+}
+
+#[cfg(not(windows))]
+fn relaunch_elevated(_: &[OsString]) -> Result<(), String> {
+    Err("--elevated requires Windows".into())
 }
 
 fn choose_engine(path: &std::path::Path, engine: Engine) -> io::Result<Engine> {
