@@ -1,0 +1,208 @@
+# RustSize
+
+**A fast, read-only disk-space analyzer for Windows that reads the NTFS Master File Table directly, so you can see where your space goes in seconds instead of minutes.**
+
+RustSize is a terminal (TUI) application written in Rust. It is inspired by
+TreeSize, but instead of recursively walking millions of files through the
+normal filesystem API, it reads the MFT that NTFS already maintains for every
+file on a volume.
+
+> **Status: early development.** The MFT engine and the traversal fallback work,
+> but the project is pre-1.0 and not yet validated on all hardware. See
+> [Status](#status) before relying on it for anything important.
+
+## Why RustSize?
+
+Most disk analyzers answer the question "what is using my space?" by opening
+every directory and every file. On a system with hundreds of thousands or
+millions of files, that is slow, and it is often the filesystem API overhead
+rather than the disk that takes the time.
+
+NTFS already keeps a catalogue of every file record on the volume in the MFT.
+RustSize reads that catalogue directly, in large sequential blocks, and builds
+a hierarchical size index from it. The result is a full-volume view that can be
+explored while it is still filling in.
+
+## What makes it stand out
+
+- **Direct MFT scanning.** Reads NTFS metadata straight from the volume instead
+  of querying files one by one.
+- **Live results.** The index updates while the scan runs. You can navigate
+  immediately instead of waiting for a final total.
+- **Explainable numbers.** Accounting follows documented rules: each file record
+  is counted once, hardlinks and DOS aliases are handled deliberately, and
+  alternate data streams are counted as distinct streams. See
+  [ADR 0004](docs/adr/0004-accounting.md).
+- **Honest about gaps.** When the allocation of a file cannot be determined
+  reliably (for example some compressed, deduplicated or cloud-backed files),
+  RustSize marks it as unknown instead of guessing from its logical size.
+- **Logical and allocated sizes.** Switch between the apparent size of a file and
+  the space it actually occupies on disk (cluster-aligned, sparse holes
+  excluded).
+- **Safe by design.** The scanner is strictly read-only. Navigation never
+  executes anything, and file actions re-check the path before acting, because
+  the index is a live view of a changing disk.
+- **Falls back gracefully.** If raw volume access is denied, RustSize can scan
+  with normal filesystem traversal instead.
+
+## Features
+
+- Volume picker (`V`) that lists mounted volumes and their filesystems, without
+  starting a scan automatically.
+- Hierarchical browser: enter folders with `Enter` or `→`, go back with `←` or
+  `Backspace`.
+- Sorting (`S`) and switching between logical and allocated size (`M`).
+- Search (`/`) and a list of the largest items (`L`).
+- Per-item actions (`O`): reveal in Explorer, open, show details, or copy the
+  path. `Esc` closes the menu without doing anything.
+- Diagnostics view (`D`) that reports skipped or unresolved records.
+- Help overlay (`?`).
+- Rescan (`R`).
+
+## Requirements
+
+- Windows 10 or 11, x64
+- Stable Rust toolchain with the MSVC target
+- Visual Studio C++ build tools (for the MSVC linker)
+- An **elevated (Administrator) terminal** for raw MFT access. Without elevation,
+  Windows usually denies raw volume access; see [Usage](#usage).
+
+## Installation
+
+Build from source:
+
+```powershell
+git clone https://github.com/<your-account>/treesize.git
+cd treesize
+cargo build --release
+```
+
+The binary is written to `target\release\rustsize.exe`.
+
+## Usage
+
+Start the picker:
+
+```powershell
+cargo run --release
+```
+
+Scan a volume directly with the MFT engine (run from an elevated terminal):
+
+```powershell
+cargo run --release -- C:\ --engine mft --metric allocated
+```
+
+Command-line options:
+
+| Option | Values | Default | Description |
+| --- | --- | --- | --- |
+| `[PATH]` | drive path, e.g. `C:\` or `C:\dev` | — | Path to scan. Opens the picker if omitted. |
+| `--engine` | `auto`, `mft`, `traversal` | `auto` | Scan engine. `auto` tries MFT and falls back to traversal. |
+| `--metric` | `allocated`, `logical` | `allocated` | Initial size metric. |
+| `--benchmark` | flag | off | Print scan statistics as JSON and exit. Requires `PATH`. |
+
+Run `cargo run -- --help` for the full list.
+
+### Engines
+
+- **`mft`** reads the NTFS Master File Table of the drive. It requires a
+  drive-letter path and an elevated terminal. Scans of subdirectories are
+  filtered from the volume index.
+- **`traversal`** walks the filesystem with normal API calls. It works without
+  elevation and on any path, but is slower on large trees.
+- **`auto`** uses MFT when access is available and falls back to traversal
+  otherwise. RustSize does not elevate itself.
+
+### Keyboard
+
+| Key | Action |
+| --- | --- |
+| `↑` `↓` `PgUp` `PgDn` `Home` `End` | Move selection |
+| `Enter` / `→` | Enter folder |
+| `←` / `Backspace` | Go back |
+| `Tab` | Cycle view |
+| `S` | Sort |
+| `M` | Toggle logical / allocated |
+| `/` | Search |
+| `L` | Largest items |
+| `O` | Actions for selected item |
+| `V` | Volume picker |
+| `R` | Rescan |
+| `D` | Diagnostics |
+| `?` | Help |
+| `Q` / `Ctrl+C` | Quit |
+
+## How it works
+
+1. **Bootstrap.** The volume boot sector is read to find the MFT location and
+   record geometry; the MFT's own runlist is then followed to read the full
+   table.
+2. **Decode.** Each file record is parsed with checked, bounds-verified code
+   (`rustsize-ntfs`, which forbids `unsafe`). Attributes, extension records and
+   runlists are validated.
+3. **Account.** Records are merged into a single tree, each file counted once,
+   with logical and allocated sizes aggregated up the directory chain.
+4. **Present.** The index is streamed to the TUI in batches while the scan runs.
+
+### Crates
+
+| Crate | Responsibility |
+| --- | --- |
+| `rustsize-cli` | Command-line entry point and worker |
+| `rustsize-core` | Tree index and aggregation |
+| `rustsize-scan` | MFT and traversal scan engines |
+| `rustsize-ntfs` | Platform-independent NTFS metadata parser |
+| `rustsize-win` | Windows volume I/O, volume discovery, file actions |
+| `rustsize-tui` | Terminal UI |
+
+## Status
+
+RustSize is in active development. What works today:
+
+- MFT scanning of NTFS volumes (read-only), with live partial results
+- Traversal scanning as a fallback
+- Logical and allocated accounting, with unknown-allocation tracking
+- Interactive browser, search, largest items, file actions and diagnostics
+
+Known limitations:
+
+- The NTFS parser is incomplete: attribute-list streams whose own mapping needs
+  extension records are not yet supported. Results from such records are
+  reported as partial, not silently wrong.
+- Raw reads are not a snapshot. The index reflects a disk that is still changing.
+- Raw handle reads are synchronous and may block on a stalled device.
+- `--benchmark` does not yet support the MFT engine; it works with traversal.
+- Validation has been limited so far. Please report issues with your volume type
+  and layout.
+
+See [`docs/adr/`](docs/adr) for the design decisions and parser limitations, and
+[`spec.md`](spec.md) for the full product specification.
+
+## Development
+
+```powershell
+cargo build --release
+cargo test --workspace
+```
+
+Architecture decisions are recorded in [`docs/adr/`](docs/adr).
+
+## Non-goals
+
+RustSize is deliberately narrow. It does not:
+
+- delete, move or modify files, or change permissions
+- recover deleted files
+- read the contents of user files
+- send telemetry or make network requests
+- keep a persistent index database
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in this project by you shall be dual licensed as above, without
+any additional terms or conditions.

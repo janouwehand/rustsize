@@ -1,0 +1,11 @@
+[package]
+name = "rustsize-ntfs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NTFS metadata parser for the rustsize disk-space analyzer"
+keywords.workspace = true
+categories.workspace = true
+
+[dev-dependencies]
+proptest = "1"

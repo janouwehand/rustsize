@@ -1,0 +1,17 @@
+[package]
+name = "rustsize-scan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Scan engines for the rustsize disk-space analyzer"
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+crossbeam-channel = "0.5"
+rustsize-core = { path = "../rustsize-core" }
+rustsize-ntfs = { path = "../rustsize-ntfs" }
+rustsize-win = { path = "../rustsize-win" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }

@@ -1,0 +1,18 @@
+[workspace]
+members = [
+    "crates/rustsize-cli",
+    "crates/rustsize-core",
+    "crates/rustsize-scan",
+    "crates/rustsize-ntfs",
+    "crates/rustsize-win",
+    "crates/rustsize-tui",
+]
+default-members = ["crates/rustsize-cli"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+keywords = ["disk-usage", "ntfs", "mft", "windows", "tui"]
+categories = ["command-line-utilities", "filesystem"]
