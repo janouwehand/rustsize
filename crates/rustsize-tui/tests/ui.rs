@@ -5,13 +5,14 @@ use std::time::Duration;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
 use ratatui::style::Color;
 use ratatui::Terminal;
 use rustsize_tui::browser::render_browser;
 use rustsize_tui::input::Action;
 use rustsize_tui::model::{
-    BrowserState, EntryId, PickerState, ScanMode, ScanState, ScanStats, SearchEntry, ViewEntry,
-    ViewMode, ViewSnapshot, Volume,
+    row_at, BrowserState, EntryId, PickerState, ScanMode, ScanState, ScanStats, SearchEntry,
+    ViewEntry, ViewMode, ViewSnapshot, Volume,
 };
 use rustsize_tui::picker::render_picker;
 use rustsize_tui::theme::Theme;
@@ -132,6 +133,26 @@ fn sample_state() -> BrowserState {
 }
 
 #[test]
+fn menu_hit_testing_and_selection() {
+    let mut state = sample_state();
+    assert!(state.open_menu());
+    render_browser_text(&mut state, &Theme::default(), 100, 28);
+    let menu = state.menu.as_mut().unwrap();
+    let area = menu.rows_area;
+    assert_eq!(area.height, 4);
+    assert_eq!(menu.row_at(area.x, area.y), Some(0));
+    assert_eq!(menu.row_at(area.x + area.width - 1, area.y + 3), Some(3));
+    assert_eq!(menu.row_at(area.x - 1, area.y), None);
+    assert_eq!(menu.row_at(area.x + area.width, area.y), None);
+    assert_eq!(menu.row_at(area.x, area.y - 1), None);
+    assert_eq!(menu.row_at(area.x, area.y + area.height), None);
+    menu.select_index(2);
+    assert_eq!(menu.selected, 2);
+    menu.select_index(4);
+    assert_eq!(menu.selected, 2);
+}
+
+#[test]
 fn picker_shows_volumes_in_spec_style() {
     let mut c = Volume::new("C:", "Windows", "NTFS", 512 * GIB, 170 * GIB);
     c.mode = ScanMode::Mft;
@@ -157,6 +178,29 @@ fn picker_shows_volumes_in_spec_style() {
         "{text}"
     );
     assert!(text.contains("Select   Enter Scan   Esc Quit"), "{text}");
+}
+
+#[test]
+fn picker_hit_testing_and_selection() {
+    let mut state = PickerState::new(vec![
+        Volume::new("C:", "Windows", "NTFS", 1, 0),
+        Volume::new("D:", "Data", "NTFS", 1, 0),
+    ]);
+    render_picker_text(&state, &Theme::default(), 80, 20);
+    assert_eq!(state.row_at(0, 5), Some(0));
+    assert_eq!(state.row_at(79, 6), Some(1));
+    assert_eq!(state.row_at(0, 7), None);
+    assert_eq!(state.row_at(0, 8), Some(2));
+    assert_eq!(state.row_at(80, 5), None);
+    assert_eq!(state.row_at(0, 4), None);
+    assert_eq!(state.row_at(0, 9), None);
+    state.select_index(2);
+    assert!(state.is_custom_selected());
+    state.select_index(3);
+    assert_eq!(state.selected, 2);
+    render_picker_text(&state, &Theme::default(), 80, 6);
+    assert_eq!(state.row_at(0, 5), Some(0));
+    assert_eq!(state.row_at(0, 6), None);
 }
 
 #[test]
@@ -248,6 +292,40 @@ fn selection_survives_resize() {
     let again = render_browser_text(&mut state, &Theme::default(), 100, 28);
     assert!(again.contains("> folder15"), "{again}");
     assert_eq!(state.selected, Some(selected));
+}
+
+#[test]
+fn row_hit_testing_respects_bounds_and_offset() {
+    let rows = Rect::new(2, 5, 20, 3);
+    assert_eq!(row_at(rows, 4, 5, 8), Some(4));
+    assert_eq!(row_at(rows, 4, 7, 8), Some(6));
+    assert_eq!(row_at(rows, 4, 4, 8), None);
+    assert_eq!(row_at(rows, 4, 8, 8), None);
+    assert_eq!(row_at(rows, 4, 7, 6), None);
+    assert_eq!(row_at(Rect::default(), 0, 0, 1), None);
+}
+
+#[test]
+fn rendered_rows_support_selection_at_multiple_heights() {
+    let mut state = sample_state();
+    for height in [18, 28] {
+        render_browser_buffer(&mut state, &Theme::default(), 80, height);
+        let rows = state.rows_area;
+        assert!(rows.height >= 3);
+        let index = row_at(rows, state.offset, rows.y + 2, state.entries.len()).unwrap();
+        state.select_index(index);
+        assert_eq!(state.selected_index(), Some(index));
+        let selected = state.selected_index();
+        if let Some(index) = row_at(
+            rows,
+            state.offset,
+            rows.y + rows.height,
+            state.entries.len(),
+        ) {
+            state.select_index(index);
+        }
+        assert_eq!(state.selected_index(), selected);
+    }
 }
 
 #[test]
@@ -359,7 +437,7 @@ fn partial_scan_is_amber_with_counters_and_results() {
 
     assert!(text.contains("PARTIAL"), "{text}");
     assert!(
-        text.contains("Best-effort live scan; rejected 438, unresolved 6"),
+        text.contains("Scan incomplete; rejected 438, unresolved 6"),
         "{text}"
     );
     assert!(!text.contains("ERROR"), "{text}");
@@ -370,10 +448,10 @@ fn partial_scan_is_amber_with_counters_and_results() {
     assert!(text.contains("Downloads"), "{text}");
     assert!(text.contains("> AppData"), "{text}");
 
-    // Amber badge and note, not red.
+    // Amber badge and one-line note above the footer, not red.
     assert_eq!(color_at(&buffer, "PARTIAL"), Some(theme.scanning));
     assert_eq!(
-        color_at(&buffer, "Best-effort live scan"),
+        color_at(&buffer, "Scan incomplete; rejected 438"),
         Some(theme.scanning)
     );
 }
@@ -675,20 +753,70 @@ fn details_overlay_renders_selection() {
 }
 
 #[test]
-fn notice_replaces_footer_hints_in_warning_color() {
+fn notice_renders_on_its_own_row_above_footer_hints() {
     let mut state = action_state(false);
     state.notice = Some("Path no longer exists; rescan with R".into());
     let theme = Theme::default();
     let buffer = render_browser_buffer(&mut state, &theme, 100, 28);
     let text = buffer_text(&buffer);
-    let footer = text.lines().last().unwrap();
-    assert!(
-        footer.contains("Path no longer exists; rescan with R"),
-        "{text}"
-    );
-    assert!(footer.contains("Esc dismiss"), "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    let notice_row = lines
+        .iter()
+        .position(|line| line.contains("Path no longer exists; rescan with R"))
+        .expect("notice row");
+    assert_eq!(notice_row + 1, lines.len() - 1, "{text}");
+    assert!(lines[notice_row].contains("! "), "{text}");
+    // The footer keeps the navigation hints instead of being replaced.
+    assert!(lines.last().unwrap().contains("Help"), "{text}");
     assert_eq!(
         color_at(&buffer, "Path no longer exists"),
         Some(theme.scanning)
     );
+}
+
+#[test]
+fn long_notice_is_truncated_to_one_row_above_the_footer() {
+    let mut state = action_state(false);
+    state.notice = Some(
+        "raw volume access denied (Access is denied. (os error 5)); restart elevated or choose \
+         traversal; using traversal"
+            .into(),
+    );
+    let theme = Theme::default();
+    let buffer = render_browser_buffer(&mut state, &theme, 60, 20);
+    let text = buffer_text(&buffer);
+    let lines: Vec<&str> = text.lines().collect();
+    let notice_row = lines
+        .iter()
+        .position(|line| line.contains("raw volume access denied"))
+        .expect("notice row");
+
+    // Exactly one row, directly above the footer, clipped with an ellipsis.
+    assert_eq!(notice_row + 1, lines.len() - 1, "{text}");
+    assert!(lines[notice_row].ends_with('…'), "{text}");
+    assert!(!lines[notice_row].contains("restart elevated"), "{text}");
+    // The message never wraps into the list area.
+    let rows_area = state.rows_area;
+    for y in rows_area.y..rows_area.y.saturating_add(rows_area.height) {
+        assert!(
+            !lines[y as usize].contains("raw volume"),
+            "notice leaked into rows: {text}"
+        );
+    }
+}
+
+#[test]
+fn diagnostics_overlay_shows_full_engine_detail() {
+    let mut state = sample_state();
+    state.engine_note = Some(
+        "raw volume access denied (Access is denied. (os error 5)); restart elevated or choose \
+         traversal; using traversal"
+            .to_string(),
+    );
+    state.show_diagnostics = true;
+    let text = render_browser_text(&mut state, &Theme::default(), 100, 32);
+
+    assert!(text.contains("Engine detail"), "{text}");
+    assert!(text.contains("raw volume access denied"), "{text}");
+    assert!(text.contains("restart elevated"), "{text}");
 }

@@ -22,6 +22,7 @@ enum Section {
     Columns,
     Rows,
     Progress,
+    Notice,
     Footer,
 }
 
@@ -71,6 +72,7 @@ impl Columns {
 /// selection as it updates `offset` and `viewport_rows`.
 pub fn render_browser(frame: &mut Frame, state: &mut BrowserState, theme: &Theme) {
     let area = frame.area();
+    state.rows_area = Rect::default();
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -97,6 +99,12 @@ pub fn render_browser(frame: &mut Frame, state: &mut BrowserState, theme: &Theme
     if show_progress {
         specs.push((Constraint::Length(1), Section::Rule));
         specs.push((Constraint::Length(2), Section::Progress));
+    }
+    // Temporary messages live on their own single row directly above the
+    // footer hints, never inside the list area. Long text is truncated there
+    // and the full detail stays in the diagnostics overlay.
+    if show_footer && active_notice(state).is_some() {
+        specs.push((Constraint::Length(1), Section::Notice));
     }
     if show_footer {
         specs.push((Constraint::Length(1), Section::Footer));
@@ -139,14 +147,23 @@ pub fn render_browser(frame: &mut Frame, state: &mut BrowserState, theme: &Theme
             Section::Columns => {
                 frame.render_widget(Paragraph::new(column_header(&columns, theme)), *chunk);
             }
-            Section::Rows => match state.view {
-                ViewMode::List => render_rows(frame, *chunk, state, &columns, theme),
-                ViewMode::Largest => render_largest(frame, *chunk, state, &columns, theme),
-                ViewMode::Search => render_search(frame, *chunk, state, &columns, theme),
-            },
+            Section::Rows => {
+                state.rows_area = *chunk;
+                match state.view {
+                    ViewMode::List => render_rows(frame, *chunk, state, &columns, theme),
+                    ViewMode::Largest => render_largest(frame, *chunk, state, &columns, theme),
+                    ViewMode::Search => render_search(frame, *chunk, state, &columns, theme),
+                }
+            }
             Section::Progress => {
                 frame.render_widget(
                     Paragraph::new(progress_lines(state, theme, chunk.width)),
+                    *chunk,
+                );
+            }
+            Section::Notice => {
+                frame.render_widget(
+                    Paragraph::new(notice_line(state, theme, chunk.width)),
                     *chunk,
                 );
             }
@@ -168,7 +185,7 @@ pub fn render_browser(frame: &mut Frame, state: &mut BrowserState, theme: &Theme
     if state.show_details {
         render_details(frame, state, theme);
     }
-    if let Some(menu) = &state.menu {
+    if let Some(menu) = &mut state.menu {
         render_menu(frame, menu, theme);
     }
 }
@@ -565,7 +582,7 @@ fn empty_lines(state: &BrowserState, theme: &Theme) -> Vec<Line<'static>> {
                 theme.warning(),
             )),
             Line::from(Span::styled(
-                format::sanitize(&state.stats.partial_note()),
+                "Press D for the full scan details.".to_string(),
                 theme.dim(),
             )),
         ],
@@ -743,19 +760,10 @@ fn progress_lines(state: &BrowserState, theme: &Theme, width: u16) -> Vec<Line<'
         }
     }
 
-    // Partial results keep the record line and replace the neutral counters
-    // with an amber best-effort note (spec 5.4): a completed read with
-    // rejected/unresolved records is a warning, not a fatal error.
-    let trailing = if display == ScanState::Partial {
-        Line::from(Span::styled(
-            format::sanitize(&stats.partial_note()),
-            theme.warning(),
-        ))
-    } else {
-        counters_line(state, theme, width)
-    };
-
-    vec![Line::from(first), trailing]
+    // Partial results keep the record line and the neutral counters. The
+    // readable "not fully scanned" message is the one-line notice above the
+    // footer, not a second paragraph in this fixed-height progress block.
+    vec![Line::from(first), counters_line(state, theme, width)]
 }
 
 fn counters_line(state: &BrowserState, theme: &Theme, width: u16) -> Line<'static> {
@@ -779,13 +787,6 @@ fn counters_line(state: &BrowserState, theme: &Theme, width: u16) -> Line<'stati
 }
 
 fn footer_line(state: &BrowserState, theme: &Theme, width: u16) -> Line<'static> {
-    if let Some(notice) = &state.notice {
-        let text = format!("! {}   Esc dismiss", format::sanitize(notice));
-        return Line::from(Span::styled(
-            format::truncate_width(&text, width as usize, theme.glyphs.ellipsis),
-            theme.warning(),
-        ));
-    }
     let glyphs = &theme.glyphs;
     if state.view == ViewMode::Search {
         let text = if state.search.is_editing() {
@@ -804,6 +805,27 @@ fn footer_line(state: &BrowserState, theme: &Theme, width: u16) -> Line<'static>
         format!("{} Select  Enter/Back  Tab  S  ?", glyphs.up_down)
     };
     Line::from(Span::styled(hints, theme.dim()))
+}
+
+/// The single temporary message shown above the footer hints. A command
+/// notice wins over the scan state; the scan note only appears while a
+/// best-effort scan is incomplete. Both are already short and one line.
+fn active_notice(state: &BrowserState) -> Option<String> {
+    if let Some(notice) = &state.notice {
+        return Some(notice.clone());
+    }
+    (state.stats.display_state() == ScanState::Partial).then(|| state.stats.partial_note())
+}
+
+fn notice_line(state: &BrowserState, theme: &Theme, width: u16) -> Line<'static> {
+    let Some(notice) = active_notice(state) else {
+        return Line::default();
+    };
+    let text = format!("! {}", format::sanitize(&notice));
+    Line::from(Span::styled(
+        format::truncate_width(&text, width as usize, theme.glyphs.ellipsis),
+        theme.warning(),
+    ))
 }
 
 fn rule_line(width: u16, theme: &Theme) -> Line<'static> {
@@ -848,8 +870,9 @@ fn render_help(frame: &mut Frame, theme: &Theme) {
     frame.render_widget(Paragraph::new(lines).block(block).style(theme.body()), area);
 }
 
-fn render_menu(frame: &mut Frame, menu: &ActionMenu, theme: &Theme) {
+fn render_menu(frame: &mut Frame, menu: &mut ActionMenu, theme: &Theme) {
     let area = centered(frame.area(), 48, 8);
+    menu.rows_area = Rect::default();
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -889,6 +912,16 @@ fn render_menu(frame: &mut Frame, menu: &ActionMenu, theme: &Theme) {
     let block = Block::bordered()
         .title(" Actions ")
         .border_style(theme.accent());
+    let inner = block.inner(area);
+    menu.rows_area = Rect::new(
+        inner.x,
+        inner.y.saturating_add(1),
+        inner.width,
+        inner
+            .height
+            .saturating_sub(1)
+            .min(menu.items().len() as u16),
+    );
     frame.render_widget(Paragraph::new(lines).block(block).style(theme.body()), area);
 }
 
@@ -1020,6 +1053,9 @@ fn diagnostics_lines(state: &BrowserState, theme: &Theme) -> Vec<Line<'static>> 
         &format::format_count(stats.skipped),
         theme,
     ));
+    if let Some(detail) = &state.engine_note {
+        push_wrapped_field(&mut lines, "Engine detail", detail, theme);
+    }
     lines.push(Line::from(""));
 
     if stats.reasons.is_empty() {
@@ -1048,6 +1084,27 @@ fn diagnostic_field(label: &str, value: &str, theme: &Theme) -> Line<'static> {
         Span::styled(format!("{label:<16}"), theme.dim()),
         Span::styled(format::sanitize(value), theme.body()),
     ])
+}
+
+/// Print a long value across several rows so the full detail stays readable in
+/// the fixed-width diagnostics overlay instead of being clipped.
+fn push_wrapped_field(lines: &mut Vec<Line<'static>>, label: &str, value: &str, theme: &Theme) {
+    let value = format::sanitize(value);
+    let chars: Vec<char> = value.chars().collect();
+    if chars.is_empty() {
+        return;
+    }
+    for (index, chunk) in chars.chunks(48).enumerate() {
+        let text: String = chunk.iter().collect();
+        if index == 0 {
+            lines.push(diagnostic_field(label, &text, theme));
+        } else {
+            lines.push(Line::from(Span::styled(
+                format!("{:16}{text}", ""),
+                theme.body(),
+            )));
+        }
+    }
 }
 
 fn push_reason_section(

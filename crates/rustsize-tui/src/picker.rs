@@ -1,6 +1,6 @@
 //! Volume picker (specification 2.1).
 
-use ratatui::layout::{Alignment, Position};
+use ratatui::layout::{Alignment, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -16,6 +16,14 @@ use crate::theme::Theme;
 /// the inline path prompt, with validation and any NTFS/MFT note underneath.
 pub fn render_picker(frame: &mut Frame, state: &PickerState, theme: &Theme) {
     let area = frame.area();
+    let rows_y = area.y.saturating_add(5);
+    state.rows_area.set(Rect::new(
+        area.x,
+        rows_y.min(area.bottom()),
+        area.width,
+        (state.volumes.len().saturating_add(2).min(u16::MAX as usize) as u16)
+            .min(area.bottom().saturating_sub(rows_y)),
+    ));
     if area.width == 0 || area.height == 0 {
         return;
     }

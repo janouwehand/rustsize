@@ -6,10 +6,13 @@
 //! hands them to [`BrowserState::apply_snapshot`]. That conversion is the
 //! only coupling point, keeping this crate independent of the engine.
 
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Duration;
+
+use ratatui::layout::Rect;
 
 use crate::input::Action;
 use crate::menu::ActionMenu;
@@ -364,14 +367,22 @@ impl ScanStats {
         }
     }
 
-    /// One-line explanation of a best-effort partial result.
+    /// Short one-line explanation of a best-effort partial result. The full
+    /// engine message stays available through the diagnostics overlay, so this
+    /// line never repeats the long raw error (which would overflow one row).
     pub fn partial_note(&self) -> String {
-        self.error.clone().unwrap_or_else(|| {
+        let access_denied = self.error.as_deref().is_some_and(|error| {
+            let error = error.to_ascii_lowercase();
+            error.contains("access is denied") || error.contains("access denied")
+        });
+        if access_denied {
+            "Limited access; scanned with traversal".to_string()
+        } else {
             format!(
-                "Best-effort live scan; rejected {}, unresolved {}",
+                "Scan incomplete; rejected {}, unresolved {}",
                 self.skipped, self.unresolved
             )
-        })
+        }
     }
 }
 
@@ -436,6 +447,15 @@ pub trait BrowserDataSource {
     }
 }
 
+/// Map a screen row to an entry index, respecting the visible area and offset.
+pub fn row_at(rows: Rect, offset: usize, y: u16, len: usize) -> Option<usize> {
+    if rows.width == 0 || y < rows.y || y.saturating_sub(rows.y) >= rows.height {
+        return None;
+    }
+    let index = offset.checked_add(usize::from(y - rows.y))?;
+    (index < len).then_some(index)
+}
+
 /// Browser state. Navigation is expressed through stable [`EntryId`] values so
 /// incoming batches can re-sort without losing the selection.
 #[derive(Clone, Debug)]
@@ -448,6 +468,8 @@ pub struct BrowserState {
     pub entries: Vec<ViewEntry>,
     pub selected: Option<EntryId>,
     pub offset: usize,
+    /// Area occupied by rows in the most recent render.
+    pub rows_area: Rect,
     pub metric: Metric,
     pub sort: Sort,
     pub view: ViewMode,
@@ -459,6 +481,10 @@ pub struct BrowserState {
     pub total_allocated: u64,
     /// Optional subdued line under the breadcrumb (spec 2.1).
     pub scope_note: String,
+    /// Full detail behind the engine-fallback note. It is never drawn inline;
+    /// the diagnostics overlay shows it so the one-line notice and the scope
+    /// line can stay short.
+    pub engine_note: Option<String>,
     /// Largest-file rankings supplied with each frame.
     pub largest_logical: Vec<ViewEntry>,
     pub largest_allocated: Vec<ViewEntry>,
@@ -487,6 +513,7 @@ impl BrowserState {
             entries: Vec::new(),
             selected: None,
             offset: 0,
+            rows_area: Rect::default(),
             metric: Metric::default(),
             sort: Sort::default(),
             view: ViewMode::default(),
@@ -496,6 +523,7 @@ impl BrowserState {
             total_logical: 0,
             total_allocated: 0,
             scope_note: String::new(),
+            engine_note: None,
             largest_logical: Vec::new(),
             largest_allocated: Vec::new(),
             largest_selected: None,
@@ -572,6 +600,13 @@ impl BrowserState {
     pub fn selected_index(&self) -> Option<usize> {
         let id = self.selected?;
         self.entries.iter().position(|entry| entry.id == id)
+    }
+
+    /// Select a row if it exists.
+    pub fn select_index(&mut self, index: usize) {
+        if let Some(entry) = self.entries.get(index) {
+            self.selected = Some(entry.id);
+        }
     }
 
     pub fn selected_entry(&self) -> Option<&ViewEntry> {
@@ -1064,6 +1099,8 @@ pub enum PickerChoice {
 pub struct PickerState {
     pub volumes: Vec<Volume>,
     pub selected: usize,
+    /// Rendered picker rows, including the separator before the custom row.
+    pub rows_area: Cell<Rect>,
     pub custom_dir: Option<String>,
     /// Open inline path prompt, if any. See [`crate::prompt`].
     pub prompt: Option<PathPrompt>,
@@ -1079,6 +1116,7 @@ impl PickerState {
         Self {
             volumes,
             selected,
+            rows_area: Cell::new(Rect::default()),
             custom_dir: None,
             prompt: None,
             version: "0.1.0".to_string(),
@@ -1087,6 +1125,28 @@ impl PickerState {
 
     pub fn row_count(&self) -> usize {
         self.volumes.len() + 1
+    }
+
+    /// Map a visible picker cell to its selection index.
+    pub fn row_at(&self, column: u16, row: u16) -> Option<usize> {
+        let area = self.rows_area.get();
+        if column < area.x || column.saturating_sub(area.x) >= area.width {
+            return None;
+        }
+        let index = row_at(area, 0, row, self.volumes.len().saturating_add(2))?;
+        if index < self.volumes.len() {
+            Some(index)
+        } else if index == self.volumes.len() + 1 {
+            Some(self.volumes.len())
+        } else {
+            None
+        }
+    }
+
+    pub fn select_index(&mut self, index: usize) {
+        if index < self.row_count() {
+            self.selected = index;
+        }
     }
 
     pub fn is_custom_selected(&self) -> bool {

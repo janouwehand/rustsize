@@ -4,7 +4,10 @@ use std::io::{self, Stdout};
 use std::panic;
 
 use crossterm::cursor;
-use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event};
+use crossterm::event::{
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event,
+};
 use crossterm::execute;
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use ratatui::backend::CrosstermBackend;
@@ -21,6 +24,7 @@ pub fn restore_terminal() {
         stdout,
         LeaveAlternateScreen,
         DisableBracketedPaste,
+        DisableMouseCapture,
         cursor::Show
     );
 }
@@ -36,9 +40,10 @@ impl TerminalGuard {
             io::stdout(),
             EnterAlternateScreen,
             EnableBracketedPaste,
+            EnableMouseCapture,
             cursor::Hide
         ) {
-            let _ = terminal::disable_raw_mode();
+            restore_terminal();
             return Err(error);
         }
 

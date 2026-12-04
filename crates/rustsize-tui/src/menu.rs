@@ -3,8 +3,9 @@
 use std::path::PathBuf;
 
 use crossterm::event::{Event, KeyCode, KeyEventKind};
+use ratatui::layout::Rect;
 
-use crate::model::{BrowserState, ViewEntry};
+use crate::model::{row_at, BrowserState, ViewEntry};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MenuAction {
@@ -73,6 +74,7 @@ pub struct ActionMenu {
     pub path: PathBuf,
     pub is_dir: bool,
     pub selected: usize,
+    pub rows_area: Rect,
 }
 
 impl ActionMenu {
@@ -82,6 +84,7 @@ impl ActionMenu {
             path,
             is_dir: entry.is_dir,
             selected: 0,
+            rows_area: Rect::default(),
         }
     }
 
@@ -102,6 +105,21 @@ impl ActionMenu {
             .selected
             .saturating_add_signed(delta)
             .min(self.items().len() - 1);
+    }
+
+    pub fn row_at(&self, column: u16, row: u16) -> Option<usize> {
+        if column < self.rows_area.x
+            || column.saturating_sub(self.rows_area.x) >= self.rows_area.width
+        {
+            return None;
+        }
+        row_at(self.rows_area, 0, row, self.items().len())
+    }
+
+    pub fn select_index(&mut self, index: usize) {
+        if index < self.items().len() {
+            self.selected = index;
+        }
     }
 
     pub fn select_hotkey(&mut self, ch: char) -> Option<MenuAction> {

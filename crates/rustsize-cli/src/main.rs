@@ -1,11 +1,14 @@
 use clap::Parser;
-use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::event::{
+    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
 use rustsize_cli::{
     elevation_step, validate,
     worker::{to_core_id, IndexWorker},
     Args, ElevationStep, Engine, Metric, ELEVATION_RELAUNCH_FLAG,
 };
 use rustsize_scan::{EventKind, MftEngine, Phase, ScanEngine, ScanHandle, TraversalEngine};
+use rustsize_tui::model::{row_at, ViewMode};
 use rustsize_tui::{
     action_for_key, render_browser, render_picker, Action, BrowserState, MenuAction, MenuOutcome,
     PickerChoice, PickerState, PromptOutcome, SearchOutcome, Theme, Tui, Volume,
@@ -86,9 +89,9 @@ fn relaunch_elevated(_: &[OsString]) -> Result<(), String> {
     Err("--elevated requires Windows".into())
 }
 
-fn choose_engine(path: &std::path::Path, engine: Engine) -> io::Result<Engine> {
+fn choose_engine(path: &std::path::Path, engine: Engine) -> io::Result<(Engine, Option<String>)> {
     if engine == Engine::Traversal {
-        return Ok(engine);
+        return Ok((engine, None));
     }
     #[cfg(windows)]
     {
@@ -100,23 +103,24 @@ fn choose_engine(path: &std::path::Path, engine: Engine) -> io::Result<Engine> {
                     "MFT requires an absolute drive-letter path",
                 ));
             }
-            eprintln!("MFT unavailable for this path; using traversal");
-            return Ok(Engine::Traversal);
+            return Ok((
+                Engine::Traversal,
+                Some("MFT unavailable for this path; using traversal".to_string()),
+            ));
         }
         let letter = char::from(bytes[0].to_ascii_uppercase());
         match rustsize_win::Volume::open_drive(letter) {
-            Ok(_) => Ok(Engine::Mft),
+            Ok(_) => Ok((Engine::Mft, None)),
             Err(error)
                 if engine == Engine::Auto
                     && matches!(error, rustsize_win::VolumeError::AccessDenied(_)) =>
             {
-                eprintln!("{error}; using traversal");
-                Ok(Engine::Traversal)
+                Ok((Engine::Traversal, Some(format!("{error}; using traversal"))))
             }
-            Err(error) if engine == Engine::Auto => {
-                eprintln!("MFT unavailable ({error}); using traversal");
-                Ok(Engine::Traversal)
-            }
+            Err(error) if engine == Engine::Auto => Ok((
+                Engine::Traversal,
+                Some(format!("MFT unavailable ({error}); using traversal")),
+            )),
             Err(error) => Err(io::Error::other(error)),
         }
     }
@@ -126,8 +130,10 @@ fn choose_engine(path: &std::path::Path, engine: Engine) -> io::Result<Engine> {
         if engine == Engine::Mft {
             Err(io::Error::other("MFT scanning requires Windows"))
         } else {
-            eprintln!("MFT unavailable on this platform; using traversal");
-            Ok(Engine::Traversal)
+            Ok((
+                Engine::Traversal,
+                Some("MFT unavailable on this platform; using traversal".to_string()),
+            ))
         }
     }
 }
@@ -143,7 +149,12 @@ fn start_scan(path: &std::path::Path, engine: Engine, generation: u64) -> ScanHa
 fn benchmark(args: &Args) -> i32 {
     let path = args.path.as_ref().expect("validated benchmark path");
     let engine = match choose_engine(path, args.engine) {
-        Ok(engine) => engine,
+        Ok((engine, note)) => {
+            if let Some(note) = note {
+                eprintln!("{note}");
+            }
+            engine
+        }
         Err(error) => {
             eprintln!("{error}");
             println!("{{\"status\":\"error\",\"message\":\"engine unavailable\"}}");
@@ -242,7 +253,8 @@ fn run(args: Args) -> io::Result<()> {
             browser.entries.clear();
             browser.selected = None;
             browser.reset_search();
-            let engine = choose_engine(&selected, args.engine)?;
+            let (engine, engine_note) = choose_engine(&selected, args.engine)?;
+            browser.engine_note = engine_note;
             let scan = start_scan(&selected, engine, generation);
             let scope = if engine == Engine::Mft {
                 selected
@@ -297,6 +309,29 @@ fn run(args: Args) -> io::Result<()> {
             continue;
         }
         if worker.is_some() && browser.menu_active() {
+            let event = match event {
+                Event::Mouse(mouse) => {
+                    let code = match mouse.kind {
+                        MouseEventKind::Down(MouseButton::Left) => {
+                            let menu = browser.menu.as_mut().expect("active menu");
+                            let Some(index) = menu.row_at(mouse.column, mouse.row) else {
+                                continue;
+                            };
+                            if index != menu.selected {
+                                menu.select_index(index);
+                                continue;
+                            }
+                            KeyCode::Enter
+                        }
+                        MouseEventKind::Down(MouseButton::Right) => KeyCode::Esc,
+                        MouseEventKind::ScrollUp => KeyCode::Up,
+                        MouseEventKind::ScrollDown => KeyCode::Down,
+                        _ => continue,
+                    };
+                    Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
+                }
+                event => event,
+            };
             if matches!(&event, Event::Key(key) if key.kind != KeyEventKind::Release && action_for_key(*key) == Some(Action::Quit))
             {
                 break;
@@ -327,11 +362,59 @@ fn run(args: Args) -> io::Result<()> {
             }
             continue;
         }
-        let Event::Key(key) = event else {
-            continue;
-        };
-        let Some(action) = action_for_key(key) else {
-            continue;
+        let action = match event {
+            Event::Key(key) => match action_for_key(key) {
+                Some(action) => action,
+                None => continue,
+            },
+            Event::Mouse(mouse)
+                if worker.is_some()
+                    && !browser.show_help
+                    && !browser.show_details
+                    && !browser.show_diagnostics
+                    && browser.view == ViewMode::List =>
+            {
+                match mouse.kind {
+                    MouseEventKind::Down(MouseButton::Left) => {
+                        let rows = browser.rows_area;
+                        if mouse.column < rows.x
+                            || mouse.column.saturating_sub(rows.x) >= rows.width
+                        {
+                            continue;
+                        }
+                        let Some(index) =
+                            row_at(rows, browser.offset, mouse.row, browser.entries.len())
+                        else {
+                            continue;
+                        };
+                        if browser.selected_index() != Some(index) {
+                            browser.select_index(index);
+                            continue;
+                        }
+                        Action::Enter
+                    }
+                    MouseEventKind::ScrollUp => Action::Up,
+                    MouseEventKind::ScrollDown => Action::Down,
+                    MouseEventKind::Down(MouseButton::Right) => Action::Back,
+                    _ => continue,
+                }
+            }
+            Event::Mouse(mouse) if worker.is_none() => match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    let Some(index) = picker.row_at(mouse.column, mouse.row) else {
+                        continue;
+                    };
+                    if picker.selected != index {
+                        picker.select_index(index);
+                        continue;
+                    }
+                    Action::Enter
+                }
+                MouseEventKind::ScrollUp => Action::Up,
+                MouseEventKind::ScrollDown => Action::Down,
+                _ => continue,
+            },
+            _ => continue,
         };
         if action == Action::Quit {
             break;
@@ -488,7 +571,9 @@ mod tests {
     #[test]
     fn forced_traversal_does_not_probe_raw_volume() {
         assert_eq!(
-            choose_engine(std::path::Path::new("not-a-volume"), Engine::Traversal).unwrap(),
+            choose_engine(std::path::Path::new("not-a-volume"), Engine::Traversal)
+                .unwrap()
+                .0,
             Engine::Traversal
         );
     }
