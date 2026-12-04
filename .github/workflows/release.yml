@@ -1,0 +1,107 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: Create a draft release
+        type: boolean
+        default: false
+      prerelease:
+        description: Mark as a prerelease
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Read version
+        id: version
+        run: |
+          $inPackage = $false
+          $version = $null
+          foreach ($line in Get-Content Cargo.toml) {
+            if ($line -match '^\s*\[workspace\.package\]\s*$') {
+              $inPackage = $true
+              continue
+            }
+            if ($inPackage -and $line -match '^\s*\[') { break }
+            if ($inPackage -and $line -match '^\s*version\s*=\s*"([^"]+)"\s*$') {
+              $version = $Matches[1]
+              break
+            }
+          }
+          if (-not $version) { throw 'Version not found in [workspace.package] in Cargo.toml.' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=v$version" >> $env:GITHUB_OUTPUT
+      - name: Check release does not exist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          $remoteTag = git ls-remote --tags origin "refs/tags/$env:TAG"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not check remote tags.' }
+          if ($remoteTag) { throw "Remote tag $env:TAG already exists." }
+          gh release view $env:TAG
+          if ($LASTEXITCODE -eq 0) { throw "Release $env:TAG already exists." }
+          $global:LASTEXITCODE = 0
+      - name: Test
+        run: cargo test --workspace
+      - name: Build
+        run: cargo build --workspace --release
+      - name: Package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $name = "rustsize-$env:VERSION-windows-x64"
+          $stage = "dist\$name"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item target\release\rustsize.exe, README.md, LICENSE-MIT, LICENSE-APACHE, CHANGELOG.md $stage
+          $zip = "dist\$name.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zip
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash
+          "$hash  $name.zip" | Set-Content -Encoding utf8 "dist\$name.zip.sha256"
+      - name: Extract release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $found = $false
+          $notes = @()
+          foreach ($line in Get-Content CHANGELOG.md) {
+            if (-not $found -and $line -match ('^## \[' + [regex]::Escape($env:VERSION) + '\]')) {
+              $found = $true
+              continue
+            }
+            if ($found -and $line -match '^## \[') { break }
+            if ($found) { $notes += $line }
+          }
+          if (-not $found) { throw "CHANGELOG.md section for version $env:VERSION not found." }
+          $notes | Set-Content -Encoding utf8 dist\release-notes.md
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          TARGET: ${{ github.sha }}
+          DRAFT: ${{ inputs.draft }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          $name = "rustsize-$env:VERSION-windows-x64"
+          $arguments = @('release', 'create', $env:TAG, "dist\$name.zip", "dist\$name.zip.sha256",
+            '--title', "RustSize $env:VERSION", '--notes-file', 'dist\release-notes.md', '--target', $env:TARGET)
+          if ($env:DRAFT -eq 'true') { $arguments += '--draft' }
+          if ($env:PRERELEASE -eq 'true') { $arguments += '--prerelease' }
+          & gh @arguments
