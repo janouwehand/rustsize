@@ -295,7 +295,6 @@ impl TreeIndex {
         self.unresolved_len
     }
 
-
     pub fn get(&self, id: EntryId) -> Option<&DirEntryData> {
         self.entries.get(&id)
     }
