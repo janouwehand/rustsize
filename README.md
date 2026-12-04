@@ -165,7 +165,9 @@ requests elevation.
    table.
 2. **Decode.** Each file record is parsed with checked, bounds-verified code
    (`rustsize-ntfs`, which forbids `unsafe`). Attributes, extension records and
-   runlists are validated.
+   runlists are validated. All-zero record slots are unused and skipped. A record
+   that fails to decode is re-read once; if it still fails, it is counted as
+   rejected in the diagnostics.
 3. **Account.** Records are merged into a single tree, each file counted once,
    with logical and allocated sizes aggregated up the directory chain.
 4. **Present.** The index is streamed to the TUI in batches while the scan runs.
@@ -196,6 +198,16 @@ Known limitations:
   extension records are not yet supported. Results from such records are
   reported as partial, not silently wrong.
 - Raw reads are not a snapshot. The index reflects a disk that is still changing.
+  A record that was in use at the first read but gone or changed at the re-read
+  is counted as unresolved ("changed during scan").
+- Metadata records 0–15 (except the root, record 5) are excluded, and so are
+  files that live only inside them, such as `$Extend` children. Files whose parent
+  directory is missing from the index are reported as unresolved ("parent not
+  indexed or cyclic") and make the scan partial. Parents that are themselves
+  metadata descendants, such as `$Extend\$RmMetadata`, are not yet excluded
+  transitively, so their children may show up there.
+- Empty runlists are accepted only for attributes without clusters. Any other
+  empty mapping is rejected.
 - Raw handle reads are synchronous and may block on a stalled device.
 - `--benchmark` does not yet support the MFT engine; it works with traversal.
 - Validation has been limited so far. Please report issues with your volume type

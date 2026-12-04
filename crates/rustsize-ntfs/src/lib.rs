@@ -16,6 +16,12 @@ pub enum Error {
     Truncated,
     InvalidGeometry,
     InvalidRunlist,
+    InvalidRunlistHeader,
+    InvalidRunlistLength,
+    InvalidRunlistLcn,
+    InvalidRunlistRange,
+    InvalidRunlistEmpty,
+    InvalidRunlistVcn,
     Overflow,
     InvalidSignature,
     InvalidFixup,
@@ -100,7 +106,7 @@ pub fn decode_runlist(
         let n = usize::from(header & 15);
         let d = usize::from(header >> 4);
         if n == 0 || n > 8 || d > 8 {
-            return Err(Error::InvalidRunlist);
+            return Err(Error::InvalidRunlistHeader);
         }
         let end = pos.checked_add(n + d).ok_or(Error::Overflow)?;
         let data = bytes.get(pos..end).ok_or(Error::Truncated)?;
@@ -108,7 +114,7 @@ pub fn decode_runlist(
         length_bytes[..n].copy_from_slice(&data[..n]);
         let clusters = u64::from_le_bytes(length_bytes);
         if clusters == 0 {
-            return Err(Error::InvalidRunlist);
+            return Err(Error::InvalidRunlistLength);
         }
         let lcn = if d == 0 {
             None
@@ -118,9 +124,9 @@ pub fn decode_runlist(
             previous = previous
                 .checked_add(i64::from_le_bytes(delta_bytes))
                 .ok_or(Error::Overflow)?;
-            let lcn = u64::try_from(previous).map_err(|_| Error::InvalidRunlist)?;
+            let lcn = u64::try_from(previous).map_err(|_| Error::InvalidRunlistLcn)?;
             if lcn.checked_add(clusters).ok_or(Error::Overflow)? > total_clusters {
-                return Err(Error::InvalidRunlist);
+                return Err(Error::InvalidRunlistRange);
             }
             Some(lcn)
         };
@@ -339,12 +345,20 @@ pub fn decode_record(raw: &[u8], geometry: &Geometry) -> Result<Option<Record>, 
                     lowest_vcn,
                     geometry.total_clusters,
                 )?;
-                let end_vcn = runs
-                    .last()
-                    .and_then(|r| r.vcn.checked_add(r.clusters))
-                    .ok_or(Error::InvalidRunlist)?;
-                if highest_vcn.checked_add(1) != Some(end_vcn) {
-                    return Err(Error::InvalidRunlist);
+                if runs.is_empty() {
+                    // An empty mapping is valid only for an attribute with no clusters.
+                    let allocated = u64_at(a, 40)?;
+                    if allocated != 0 || highest_vcn.wrapping_add(1) != lowest_vcn {
+                        return Err(Error::InvalidRunlistEmpty);
+                    }
+                } else {
+                    let end_vcn = runs
+                        .last()
+                        .and_then(|r| r.vcn.checked_add(r.clusters))
+                        .ok_or(Error::Overflow)?;
+                    if highest_vcn.checked_add(1) != Some(end_vcn) {
+                        return Err(Error::InvalidRunlistVcn);
+                    }
                 }
                 AttributeValue::Nonresident {
                     lowest_vcn,

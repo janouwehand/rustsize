@@ -3,6 +3,7 @@ use crossbeam_channel::{bounded, Sender};
 use rustsize_core::{DirEntryData, EntryId, TreeIndex};
 use rustsize_ntfs::{
     bootstrap_mft, decode_record, AttributeValue, BlockSource, Geometry, Reason, ReasonCounters,
+    Record,
 };
 use std::{
     io,
@@ -17,6 +18,11 @@ use std::{
 const BLOCK: usize = 4 * 1024 * 1024;
 const BATCH: usize = 256;
 const REF_MASK: u64 = (1u64 << 48) - 1;
+/// System metadata records 0..16 (root, record 5, is kept).
+fn is_metadata_ref(reference: u64) -> bool {
+    let n = reference & REF_MASK;
+    n < 16 && n != 5
+}
 
 /// Read-only MFT scan of a drive-letter volume.
 pub struct MftEngine {
@@ -110,6 +116,8 @@ fn scan<S: BlockSource>(
     let mut rejected = 0u64;
     let mut unresolved = 0u64;
     let mut missing_name = 0u64;
+    let mut recovered = 0u64;
+    let mut changed_during_scan = 0u64;
     let mut metadata_excluded = 0u64;
     let mut unknown_allocation = 0u64;
     let mut reasons = ReasonCounters::default();
@@ -128,7 +136,33 @@ fn scan<S: BlockSource>(
                 return Ok(());
             }
             let number = offset / record_size as u64 + i as u64;
-            let mut record = match decode_record(bytes, &geometry) {
+            // A decode failure on a live volume is often a torn read (the record was
+            // being written). Re-read the record once before rejecting it.
+            // An all-zero slot is an unused record, not a corrupt one.
+            if bytes.iter().all(|&b| b == 0) {
+                continue;
+            }
+            let decoded: Result<Option<Record>, ()> = match decode_record(bytes, &geometry) {
+                Ok(v) => Ok(v),
+                Err(_) => {
+                    let record_offset = offset + (i * record_size) as u64;
+                    let mut retry = vec![0u8; record_size];
+                    let retry_result = stream
+                        .read_exact_at(&mut source, record_offset, &mut retry)
+                        .map_err(|e| format!("io {e}"))
+                        .and_then(|()| {
+                            decode_record(&retry, &geometry).map_err(|e| format!("{e:?}"))
+                        });
+                    match retry_result {
+                        Ok(v) => {
+                            recovered += 1;
+                            Ok(v)
+                        }
+                        Err(_) => Err(()),
+                    }
+                }
+            };
+            let mut record = match decoded {
                 Ok(Some(r)) if r.base_reference == 0 && u64::from(r.number) == number => r,
                 Ok(Some(r)) if r.base_reference != 0 => continue,
                 Ok(None) => continue,
@@ -140,6 +174,12 @@ fn scan<S: BlockSource>(
             if record.attributes.iter().any(|a| a.kind == 0x20) {
                 match stream.read_merged_record(&mut source, number, &mut reasons) {
                     Ok(Some(r)) => record = r,
+                    Ok(None) => {
+                        // Was in use at the first read, unused or changed at the re-read.
+                        unresolved += 1;
+                        changed_during_scan += 1;
+                        continue;
+                    }
                     _ => {
                         unresolved += 1;
                         continue;
@@ -211,8 +251,12 @@ fn scan<S: BlockSource>(
             // Reparse-backed files may be externally backed (WOF/dedup); their
             // physical allocation cannot be established from $DATA alone.
             alloc_unknown |= is_reparse && !record.directory;
-            let is_metadata = number < 16 && number != 5;
-            if is_metadata {
+            // Metadata records and everything that lives only inside them (for
+            // example $Extend's children) are excluded, not unresolved.
+            let is_metadata = is_metadata_ref(number);
+            let inside_metadata =
+                !names.is_empty() && names.iter().all(|(_, p, _)| is_metadata_ref(*p));
+            if is_metadata || inside_metadata {
                 metadata_excluded = metadata_excluded.saturating_add(1);
                 continue;
             }
@@ -301,11 +345,20 @@ fn scan<S: BlockSource>(
     if unknown_allocation > 0 {
         breakdown.push(("Unknown allocation".to_string(), unknown_allocation));
     }
+    if recovered > 0 {
+        breakdown.push(("Recovered on re-read (not rejected)".to_string(), recovered));
+    }
     if rejected > 0 {
         breakdown.push(("Rejected: malformed record".to_string(), rejected));
     }
     if missing_name > 0 {
         breakdown.push(("Unresolved: missing name".to_string(), missing_name));
+    }
+    if changed_during_scan > 0 {
+        breakdown.push((
+            "Unresolved: changed during scan".to_string(),
+            changed_during_scan,
+        ));
     }
     for (reason, label) in [
         (Reason::Malformed, "Malformed"),

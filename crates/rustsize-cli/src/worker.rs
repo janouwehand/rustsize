@@ -93,6 +93,12 @@ pub fn frame(
     breadcrumb: Vec<String>,
     mut stats: ScanStats,
 ) -> SnapshotFrame {
+    if view.unresolved > 0 {
+        stats.reasons.push((
+            "Unresolved: parent not indexed or cyclic".to_string(),
+            view.unresolved as u64,
+        ));
+    }
     stats.unresolved = stats.unresolved.saturating_add(view.unresolved as u64);
     let entries = view
         .rows
