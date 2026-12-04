@@ -3,7 +3,7 @@ use crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
 use rustsize_cli::{
-    elevation_step, validate,
+    elevation_step, repair_shell_argument, validate,
     worker::{to_core_id, IndexWorker},
     Args, ElevationStep, Engine, Metric, ELEVATION_RELAUNCH_FLAG,
 };
@@ -17,9 +17,12 @@ use rustsize_win::shell::{FileActions, SystemShell};
 use std::{ffi::OsString, io, path::PathBuf, time::Duration};
 
 fn main() {
+    // Repair Explorer quoting before parsing, so clap and the elevated relaunch
+    // both see the real path (see `repair_shell_argument`).
+    let argv: Vec<OsString> = std::env::args_os().map(repair_shell_argument).collect();
     // Raw arguments are relayed verbatim to an elevated relaunch.
-    let raw_args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let args = Args::parse();
+    let raw_args: Vec<OsString> = argv.iter().skip(1).cloned().collect();
+    let args = Args::parse_from(argv);
     if let Err(error) = validate(&args) {
         eprintln!("{error}");
         std::process::exit(2);

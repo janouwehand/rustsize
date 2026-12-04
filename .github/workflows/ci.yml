@@ -20,3 +20,33 @@ jobs:
       - run: cargo clippy --workspace --all-targets
       - run: cargo build --workspace --release
       - run: cargo test --workspace
+      - name: Locate or install Inno Setup
+        shell: pwsh
+        run: |
+          $candidates = @(
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+          )
+          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed.' }
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw 'ISCC.exe not found after installing Inno Setup.' }
+          "ISCC=$iscc" >> $env:GITHUB_ENV
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object { $_.name -eq 'rustsize-cli' } | Select-Object -ExpandProperty version
+          if (-not $version) { throw 'Version of rustsize-cli not found.' }
+          & $env:ISCC "/DAppVersion=$version" installer\rustsize.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }
+          if (-not (Test-Path "dist\rustsize-$version-windows-x64-setup.exe")) { throw 'Installer was not created.' }
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: rustsize-installer-windows-x64
+          path: dist/*-setup.exe
+          if-no-files-found: error

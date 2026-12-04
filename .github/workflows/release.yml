@@ -74,6 +74,38 @@ jobs:
           Compress-Archive -Path "$stage\*" -DestinationPath $zip
           $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash
           "$hash  $name.zip" | Set-Content -Encoding utf8 "dist\$name.zip.sha256"
+      - name: Locate or install Inno Setup
+        run: |
+          $candidates = @(
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+          )
+          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed.' }
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw 'ISCC.exe not found after installing Inno Setup.' }
+          "ISCC=$iscc" >> $env:GITHUB_ENV
+      - name: Build installer
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          & $env:ISCC "/DAppVersion=$env:VERSION" installer\rustsize.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }
+          $name = "rustsize-$env:VERSION-windows-x64-setup.exe"
+          if (-not (Test-Path "dist\$name")) { throw "Installer dist\$name was not created." }
+          $hash = (Get-FileHash -Algorithm SHA256 "dist\$name").Hash
+          "$hash  $name" | Set-Content -Encoding utf8 "dist\$name.sha256"
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: rustsize-${{ steps.version.outputs.version }}-windows-x64-installer
+          path: |
+            dist/rustsize-${{ steps.version.outputs.version }}-windows-x64-setup.exe
+            dist/rustsize-${{ steps.version.outputs.version }}-windows-x64-setup.exe.sha256
+          if-no-files-found: error
       - name: Extract release notes
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -100,7 +132,9 @@ jobs:
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
           $name = "rustsize-$env:VERSION-windows-x64"
+          $installer = "rustsize-$env:VERSION-windows-x64-setup.exe"
           $arguments = @('release', 'create', $env:TAG, "dist\$name.zip", "dist\$name.zip.sha256",
+            "dist\$installer", "dist\$installer.sha256",
             '--title', "RustSize $env:VERSION", '--notes-file', 'dist\release-notes.md', '--target', $env:TARGET)
           if ($env:DRAFT -eq 'true') { $arguments += '--draft' }
           if ($env:PRERELEASE -eq 'true') { $arguments += '--prerelease' }

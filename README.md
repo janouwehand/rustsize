@@ -69,6 +69,27 @@ explored while it is still filling in.
 
 ## Installation
 
+Two options are published with each release:
+
+- **Installer** (`rustsize-<version>-windows-x64-setup.exe`): installs to
+  `C:\Program Files\RustSize`, registers RustSize under *Installed Apps*, and
+  offers two optional tasks, both enabled by default:
+  - *Add the installation folder to the system PATH*, so `rustsize` works from any terminal.
+  - *Add Windows Explorer context menu entries*, see [Explorer integration](#windows-explorer-integration).
+- **Portable archive** (`rustsize-<version>-windows-x64.zip`): unzip anywhere and run
+  `rustsize.exe`. Nothing is registered and nothing is added to PATH.
+
+Each download has a `.sha256` file. Check it with:
+
+```powershell
+(Get-FileHash -Algorithm SHA256 .\rustsize-<version>-windows-x64-setup.exe).Hash
+```
+
+The installer requires Administrator rights (it writes to Program Files and the
+machine registry). Upgrading by running a newer installer keeps the same product
+entry: it does not create duplicate *Installed Apps* entries, PATH entries or
+context menu entries.
+
 Build from source:
 
 ```powershell
@@ -78,6 +99,76 @@ cargo build --release
 ```
 
 The binary is written to `target\release\rustsize.exe`.
+
+### Silent installation and uninstallation
+
+Run from an elevated prompt. `/VERYSILENT` shows no UI, `/SUPPRESSMSGBOXES`
+suppresses dialogs, and `/NORESTART` prevents a reboot prompt.
+
+```powershell
+# Install with both optional tasks (the default)
+.\rustsize-0.1.0-windows-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+
+# Install without the Explorer context menu
+.\rustsize-0.1.0-windows-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /MERGETASKS="!explorermenu"
+
+# Install to another folder
+.\rustsize-0.1.0-windows-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="C:\Tools\RustSize"
+
+# Uninstall
+& "C:\Program Files\RustSize\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+```
+
+Uninstalling removes the program files, the Installed Apps entry, the context
+menu entries, and the PATH entry, but only if the installer added it. RustSize
+stores no user data or configuration, so nothing else is left behind.
+
+### Building the installer locally
+
+The installer is built with [Inno Setup 6](https://jrsoftware.org/isinfo.php)
+(free; for example `winget install JRSoftware.InnoSetup`). Build the release
+binary first, then compile the script. The version is read from the Cargo
+workspace, so it is not written anywhere else:
+
+```powershell
+cargo build --workspace --release
+$version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
+  Where-Object name -eq 'rustsize-cli' | Select-Object -ExpandProperty version
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" installer\rustsize.iss
+```
+
+The installer is written to `dist\rustsize-<version>-windows-x64-setup.exe`.
+Inno Setup also installs per-user under `%LOCALAPPDATA%\Programs\Inno Setup 6`;
+use that `ISCC.exe` path if it is the one installed.
+
+## Windows Explorer integration
+
+When the *Explorer context menu* task is selected, two entries are added. They
+appear when you right-click:
+
+- a folder,
+- a drive,
+- the empty background of an open folder.
+
+| Entry | Runs |
+| --- | --- |
+| **Open with RustSize** | `rustsize.exe <path>` |
+| **Open with RustSize (Administrator)** | `rustsize.exe --elevated <path>`, with the UAC shield |
+
+Both entries use the RustSize executable as their icon. The entries are written
+under `HKLM\Software\Classes` (`Directory\shell`, `Drive\shell` and
+`Directory\Background\shell`), and no scripts or wrapper programs are involved.
+
+Paths are passed to RustSize with Windows quoting rules, so drive roots (`C:\`),
+folders with spaces, Unicode names and paths ending in `\` all reach RustSize
+unchanged.
+
+### Administrator mode
+
+The *(Administrator)* entry, and `rustsize --elevated`, request elevation: if
+RustSize is not already elevated, it relaunches itself through the UAC prompt
+with the same arguments. Raw MFT access needs elevation (see [Elevation](#elevation)).
+Cancelling the UAC prompt stops the launch without a scan.
 
 ## Usage
 

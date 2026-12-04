@@ -1,5 +1,5 @@
 use clap::{Parser, ValueEnum};
-use std::path::PathBuf;
+use std::{ffi::OsString, path::PathBuf};
 
 pub mod worker;
 pub use rustsize_core as core;
@@ -37,6 +37,28 @@ pub struct Args {
     pub elevated: bool,
     #[arg(long, hide = true)]
     pub elevation_relaunch: bool,
+}
+
+/// Restores a path argument whose trailing backslash was swallowed by quoting.
+///
+/// Windows Explorer substitutes `%1` and `%V` inside `"..."`. For a path that
+/// ends in `\` (for example the folder background of `C:\`), the closing quote
+/// becomes `\"`, which the C runtime parser reads as a literal quote, so the
+/// process receives `C:"`. Windows paths cannot contain `"`, so a trailing quote
+/// is always this artifact and is replaced by the backslash it swallowed.
+pub fn repair_shell_argument(argument: OsString) -> OsString {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let mut units: Vec<u16> = argument.encode_wide().collect();
+        if units.last() == Some(&u16::from(b'"')) {
+            if let Some(last) = units.last_mut() {
+                *last = u16::from(b'\\');
+            }
+            return OsString::from_wide(&units);
+        }
+    }
+    argument
 }
 
 pub fn validate(args: &Args) -> Result<(), &'static str> {
@@ -141,6 +163,32 @@ mod tests {
             ElevationStep::RelaunchFailed
         );
         assert_eq!(elevation_step(&relaunched, true), ElevationStep::Proceed);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn repairs_quote_swallowed_trailing_backslash() {
+        // What the process receives for `"C:\"` and `"C:\Program Files\"`.
+        assert_eq!(
+            repair_shell_argument(OsString::from(r#"C:""#)),
+            OsString::from(r"C:\")
+        );
+        assert_eq!(
+            repair_shell_argument(OsString::from(r#"C:\Program Files""#)),
+            OsString::from(r"C:\Program Files\")
+        );
+        // Non-ASCII characters survive unchanged.
+        assert_eq!(
+            repair_shell_argument(OsString::from(r#"D:\Données\日本""#)),
+            OsString::from(r"D:\Données\日本\")
+        );
+        // Arguments without a stray quote are returned unchanged.
+        for plain in [r"C:\", r"C:\dev", r"C:\my dir", "--elevated", "C:\\dir\\"] {
+            assert_eq!(
+                repair_shell_argument(OsString::from(plain)),
+                OsString::from(plain)
+            );
+        }
     }
 
     #[test]
