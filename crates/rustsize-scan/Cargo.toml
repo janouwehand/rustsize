@@ -14,4 +14,4 @@ rustsize-ntfs = { path = "../rustsize-ntfs" }
 rustsize-win = { path = "../rustsize-win" }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }
+windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }
