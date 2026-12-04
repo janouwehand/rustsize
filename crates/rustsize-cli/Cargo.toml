@@ -17,7 +17,7 @@ rustsize-core = { path = "../rustsize-core" }
 rustsize-scan = { path = "../rustsize-scan" }
 rustsize-win = { path = "../rustsize-win" }
 rustsize-tui = { path = "../rustsize-tui" }
-crossterm = "0.28"
+crossterm = "0.29"
 crossbeam-channel = "0.5"
 
 [target."cfg(windows)".build-dependencies]
