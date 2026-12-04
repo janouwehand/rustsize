@@ -10,4 +10,4 @@ categories.workspace = true
 [dependencies]
 crossterm = "0.28"
 ratatui = "0.29"
-unicode-width = "0.1"
+unicode-width = "0.2"
